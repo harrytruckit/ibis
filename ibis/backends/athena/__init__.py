@@ -550,8 +550,28 @@ class Backend(SQLBackend, CanCreateDatabase, UrlFromPath, NoExampleLoader):
     def _fetch_from_cursor(self, cursor, schema: sch.Schema) -> pd.DataFrame:
         if not (table := cursor.as_arrow()):
             table = schema.to_pyarrow().empty_table()
+        from pandas import NA
+        from pandas.api.types import is_object_dtype, is_string_dtype
+
         df = table.to_pandas(timestamp_as_object=True)
         df.columns = list(schema.names)
+
+        # Athena returns empty strings for NULL decimal values when fetching
+        # results through the Arrow cursor. Replace those empty strings with
+        # pandas nulls so that later decimal normalization doesn't fail trying
+        # to construct ``Decimal("")``.
+        for name, dtype in schema.items():
+            if not dtype.is_decimal():
+                continue
+
+            column = df[name]
+
+            if not (is_object_dtype(column) or is_string_dtype(column)):
+                continue
+
+            mask = column == ""
+            if mask.any():
+                df.loc[mask, name] = NA
         return df
 
     def _get_schema_using_query(self, query: str) -> sch.Schema:
